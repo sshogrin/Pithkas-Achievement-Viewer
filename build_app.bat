@@ -20,7 +20,14 @@ if exist "version_info.txt" (
 )
 
 echo Building %APP_NAME% (--onedir)...
-python -m PyInstaller --noconfirm --onedir --windowed --paths "." --distpath "." --name "%APP_NAME%" %ICON_ARGS% %VER_ARGS% "%SCRIPT_NAME%"
+python -m PyInstaller --noconfirm --onedir --windowed ^
+    --contents-directory "." ^
+    --collect-all pythonnet ^
+    --collect-all webview ^
+    --hidden-import clr ^
+    --paths "." ^
+    --distpath "." ^
+    --name "%APP_NAME%" %ICON_ARGS% %VER_ARGS% "%SCRIPT_NAME%"
 
 if errorlevel 1 (
     echo.
@@ -56,3 +63,4 @@ echo  - Folder: %APP_NAME%\
 echo  - Zip:    %APP_NAME%.zip
 echo ============================================
 pause
+
