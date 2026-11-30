@@ -23,6 +23,7 @@ echo Building %APP_NAME% (--onedir)...
 python -m PyInstaller --noconfirm --onedir --windowed ^
     --contents-directory "." ^
     --collect-all pythonnet ^
+    --collect-all clr_loader ^
     --collect-all webview ^
     --hidden-import clr ^
     --paths "." ^
