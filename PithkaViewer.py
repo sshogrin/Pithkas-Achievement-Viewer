@@ -1,11 +1,34 @@
+import os
+import sys
+
+# Must run BEFORE importing webview so pythonnet finds the DLL and unblocks all bundled DLLs
+if getattr(sys, "frozen", False):
+  base_dir = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+
+  for fname in os.listdir(base_dir):
+    if (
+        fname.startswith("python3")
+        and fname.endswith(".dll")
+        and fname.lower() != "python3.dll"
+    ):
+      os.environ["PYTHONNET_PYDLL"] = os.path.join(base_dir, fname)
+      break
+
+  for root, _, files in os.walk(base_dir):
+    for f in files:
+      if f.lower().endswith(".dll"):
+        zone_stream = os.path.join(root, f) + ":Zone.Identifier"
+        if os.path.exists(zone_stream):
+          try:
+            os.remove(zone_stream)
+          except OSError:
+            pass
+
 import base64
+import ctypes
 import datetime
 import io
 import json
-import webview
-import ctypes
-import os
-import sys
 import re
 import threading
 import time
