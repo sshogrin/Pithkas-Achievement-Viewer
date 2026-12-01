@@ -311,39 +311,71 @@ POINTER_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "
 POINTER_FILE = os.path.join(POINTER_DIR, "savedvars_location.json")
 
 
+import winreg
+
+TARGET_SV_FILES = ("PithkaViewerSync.lua", "PithkaAchievementTracker.lua")
+
+
+def get_windows_documents_dir():
+  try:
+    with winreg.OpenKey(
+        winreg.HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+    ) as key:
+      val, _ = winreg.QueryValueEx(key, "Personal")
+      return os.path.expandvars(val)
+  except Exception:
+    return os.path.join(os.path.expanduser("~"), "Documents")
+
+
+def has_valid_sv(directory):
+  return any(
+      os.path.exists(os.path.join(directory, fname))
+      for fname in TARGET_SV_FILES
+  )
+
+
 def find_saved_variables_dir():
-    # 1. Check saved pointer if user previously chose a custom directory
-    if os.path.exists(POINTER_FILE):
-        try:
-            with open(POINTER_FILE, "r", encoding="utf-8") as f:
-                saved_dir = json.load(f).get("saved_vars_dir")
-            if saved_dir and os.path.exists(os.path.join(saved_dir, "PithkaAchievementTracker.lua")):
-                return saved_dir
-        except Exception:
-            pass
+  # 1. Check saved pointer if user previously chose a custom directory
+  if os.path.exists(POINTER_FILE):
+    try:
+      with open(POINTER_FILE, "r", encoding="utf-8") as f:
+        saved_dir = json.load(f).get("saved_vars_dir")
+      if saved_dir and has_valid_sv(saved_dir):
+        return saved_dir
+    except Exception:
+      pass
 
-    # 2. Check standard ESO locations (Local Documents + OneDrive Documents)
-    home = os.path.expanduser("~")
-    candidates = [
-        os.path.join(home, "Documents", "Elder Scrolls Online", "live", "SavedVariables"),
-        os.path.join(home, "OneDrive", "Documents", "Elder Scrolls Online", "live", "SavedVariables"),
-    ]
-    for path in candidates:
-        if os.path.exists(os.path.join(path, "PithkaAchievementTracker.lua")):
-            return path
+  # 2. Check standard ESO locations (Registry Documents, Local Documents, OneDrive, live & liveeu)
+  home = os.path.expanduser("~")
+  doc_roots = list(
+      dict.fromkeys([
+          get_windows_documents_dir(),
+          os.path.join(home, "Documents"),
+          os.path.join(home, "OneDrive", "Documents"),
+      ])
+  )
 
-    # 3. Fallback folder picker dialog
-    root = tk.Tk()
-    root.withdraw()
-    root.attributes("-topmost", True)
-    chosen = filedialog.askdirectory(title="Select your ESO SavedVariables Folder")
-    root.destroy()
-    if chosen and os.path.isdir(chosen):
-        os.makedirs(POINTER_DIR, exist_ok=True)
-        with open(POINTER_FILE, "w", encoding="utf-8") as f:
-            json.dump({"saved_vars_dir": chosen}, f, indent=2)
-        return chosen
-    return None
+  for doc_root in doc_roots:
+    for server in ("live", "liveeu"):
+      path = os.path.join(
+          doc_root, "Elder Scrolls Online", server, "SavedVariables"
+      )
+      if has_valid_sv(path):
+        return path
+
+  # 3. Fallback folder picker dialog
+  root = tk.Tk()
+  root.withdraw()
+  root.attributes("-topmost", True)
+  chosen = filedialog.askdirectory(title="Select your ESO SavedVariables Folder")
+  root.destroy()
+  if chosen and os.path.isdir(chosen):
+    os.makedirs(POINTER_DIR, exist_ok=True)
+    with open(POINTER_FILE, "w", encoding="utf-8") as f:
+      json.dump({"saved_vars_dir": chosen}, f, indent=2)
+    return chosen
+  return None
 
 
 # ---------------- Backend API Exposed to WebView ----------------
@@ -386,77 +418,125 @@ class ViewerAPI:
         self.save_config()
 
     def get_dashboard_data(self, server=None, account=None, tab=None):
-        pithka_vars = parse_lua_assignment(self.pithka_lua, "PithkaSavedVariables")
-        sync_vars = parse_lua_assignment(self.sync_lua, "PithkaViewerSyncVars")
-        ach_db_raw = parse_lua_assignment(self.ach_db_lua, "PITHKA.data.achievements")
+      pithka_vars = parse_lua_assignment(self.pithka_lua, "PithkaSavedVariables")
+      sync_vars = parse_lua_assignment(self.sync_lua, "PithkaViewerSyncVars")
+      ach_db_raw = parse_lua_assignment(self.ach_db_lua, "PITHKA.data.achievements")
 
-        if isinstance(ach_db_raw, list):
-            rows = [r for r in ach_db_raw if isinstance(r, dict)]
-        elif isinstance(ach_db_raw, dict):
-            rows = [ach_db_raw[k] for k in sorted(ach_db_raw.keys()) if isinstance(k, int) and isinstance(ach_db_raw[k], dict)]
-        else:
-            rows = list()
+      if isinstance(ach_db_raw, list):
+        rows = [r for r in ach_db_raw if isinstance(r, dict)]
+      elif isinstance(ach_db_raw, dict):
+        rows = [
+            ach_db_raw[k]
+            for k in sorted(ach_db_raw.keys())
+            if isinstance(k, int) and isinstance(ach_db_raw[k], dict)
+        ]
+      else:
+        rows = list()
 
-        server_set = {"NA Megaserver", "EU Megaserver"}
-        if isinstance(sync_vars, dict):
-            server_set.update(k for k in sync_vars.keys() if isinstance(sync_vars[k], dict) and k != "Default")
-        servers = sorted(server_set)
+      server_set = {"NA Megaserver", "EU Megaserver"}
+      if isinstance(sync_vars, dict):
+        server_set.update(
+            k
+            for k in sync_vars.keys()
+            if isinstance(sync_vars[k], dict) and k != "Default"
+        )
+      servers = sorted(server_set)
 
-        server = server or self.config.get("last_server")
-        if server == "Default":
-            server = "NA Megaserver"
-        if server not in servers:
-            server = "NA Megaserver"
+      server = server or self.config.get("last_server")
+      if server == "Default":
+        server = "NA Megaserver"
+      if server not in servers:
+        server = "NA Megaserver"
 
-        pithka_server_key = "Default" if server == "NA Megaserver" else server
+      pithka_server_key = "Default" if server == "NA Megaserver" else server
 
-        account_set = set()
-        if isinstance(pithka_vars, dict) and isinstance(pithka_vars.get(pithka_server_key), dict):
-            account_set.update(k for k in pithka_vars[pithka_server_key].keys() if k.startswith("@"))
-        if isinstance(sync_vars, dict) and isinstance(sync_vars.get(server), dict):
-            account_set.update(k for k in sync_vars[server].keys() if k.startswith("@"))
-        accounts = sorted(account_set)
+      # Resolve sync server block (checks exact server name first, falls back to "Default" for NA)
+      sync_server_block = {}
+      if isinstance(sync_vars, dict):
+        if isinstance(sync_vars.get(server), dict):
+          sync_server_block = sync_vars[server]
+        elif server == "NA Megaserver" and isinstance(
+            sync_vars.get("Default"), dict
+        ):
+          sync_server_block = sync_vars["Default"]
 
-        account = account or self.config.get("last_account")
-        if account not in accounts:
-            account = accounts[0] if accounts else "@Unknown"
+      account_set = set()
+      if isinstance(pithka_vars, dict) and isinstance(
+          pithka_vars.get(pithka_server_key), dict
+      ):
+        account_set.update(
+            k for k in pithka_vars[pithka_server_key].keys() if k.startswith("@")
+        )
+      if isinstance(sync_server_block, dict):
+        account_set.update(
+            k for k in sync_server_block.keys() if k.startswith("@")
+        )
+      accounts = sorted(account_set)
 
-        tab = tab or self.config.get("last_tab") or "Trials"
-        self.update_selection(server, account, tab)
+      account = account or self.config.get("last_account")
+      if account not in accounts:
+        account = accounts[0] if accounts else "@Unknown"
 
-        acc_data = pithka_vars.get(pithka_server_key, {}).get(account, {}).get("$AccountWide", {})
-        scores_map = acc_data.get("scores", {}) if isinstance(acc_data, dict) else {}
-        gf_attempts = acc_data.get("groupFinderUsage", {}).get("joiningAttempts", 0) if isinstance(acc_data, dict) else 0
+      tab = tab or self.config.get("last_tab") or "Trials"
+      self.update_selection(server, account, tab)
 
-        sync_acc = sync_vars.get(server, {}).get(account, {}).get("$AccountWide", {})
-        completed_dict = sync_acc.get("completed", {}) if isinstance(sync_acc, dict) else {}
-        completed_set = {int(k) for k, v in completed_dict.items() if v is True} if isinstance(completed_dict, dict) else set()
-        has_sync = os.path.exists(self.sync_lua) and len(completed_set) > 0
+      acc_data = (
+          pithka_vars.get(pithka_server_key, {}).get(account, {}).get("$AccountWide", {})
+      )
+      scores_map = acc_data.get("scores", {}) if isinstance(acc_data, dict) else {}
+      gf_attempts = (
+          acc_data.get("groupFinderUsage", {}).get("joiningAttempts", 0)
+          if isinstance(acc_data, dict)
+          else 0
+      )
 
-        # Compute top score per dungeon/trial abbreviation
-        top_scores = {}
-        if isinstance(scores_map, dict):
-            for abbv, char_scores in scores_map.items():
-                if isinstance(char_scores, dict) and char_scores:
-                    best_char = max(char_scores.items(), key=lambda x: x[1] if isinstance(x[1], (int, float)) else 0)
-                    top_scores[abbv] = {"score": best_char[1], "char": best_char[0]}
+      sync_acc = (
+          sync_server_block.get(account, {}).get("$AccountWide", {})
+          if isinstance(sync_server_block, dict)
+          else {}
+      )
+      completed_dict = (
+          sync_acc.get("completed", {}) if isinstance(sync_acc, dict) else {}
+      )
+      completed_set = (
+          {int(k) for k, v in completed_dict.items() if v is True}
+          if isinstance(completed_dict, dict)
+          else set()
+      )
+      has_sync = os.path.exists(self.sync_lua) and (
+          len(completed_set) > 0 or (isinstance(sync_acc, dict) and bool(sync_acc))
+      )
 
-        qr_str = build_pithka_qr_string(tab, account, server, rows, completed_set, gf_attempts)
-        qr_b64 = qr_to_base64_png(qr_str)
+      # Compute top score per dungeon/trial abbreviation
+      top_scores = {}
+      if isinstance(scores_map, dict):
+        for abbv, char_scores in scores_map.items():
+          if isinstance(char_scores, dict) and char_scores:
+            best_char = max(
+                char_scores.items(),
+                key=lambda x: x[1] if isinstance(x[1], (int, float)) else 0,
+            )
+            top_scores[abbv] = {"score": best_char[1], "char": best_char[0]}
 
-        return {
-            "servers": servers,
-            "accounts": accounts,
-            "selectedServer": server,
-            "selectedAccount": account,
-            "selectedTab": tab,
-            "rows": rows,
-            "completedIds": list(completed_set),
-            "topScores": top_scores,
-            "qrBase64": qr_b64,
-            "qrString": qr_str,
-            "hasSync": has_sync,
-        }
+      qr_str = build_pithka_qr_string(
+          tab, account, server, rows, completed_set, gf_attempts
+      )
+      qr_b64 = qr_to_base64_png(qr_str)
+
+      return {
+          "servers": servers,
+          "accounts": accounts,
+          "selectedServer": server,
+          "selectedAccount": account,
+          "selectedTab": tab,
+          "rows": rows,
+          "completedIds": list(completed_set),
+          "topScores": top_scores,
+          "qrBase64": qr_b64,
+          "qrString": qr_str,
+          "hasSync": has_sync,
+      }
+      
     def export_current_png(self):
         from PIL import Image, ImageDraw, ImageFont
 
