@@ -9,7 +9,7 @@ This is an alternative way to post your Pithka's achievements to a Discord Serve
 
 If your addons are not in the standard location, you should get a popup window allowing you to navigate to your addons/savedVariables folder.
 
-IMPORTANT INSTALLATION NOTE:
+**IMPORTANT INSTALLATION NOTE:**
 1. Before extracting PithkasAchievementViewer.zip, right-click the .zip file -> click Properties -> check the Unblock box at the bottom -> click OK.
 2. Extract the entire folder (not just the .exe) to your Desktop, C:\Games\, or your ESO AddOns folder.
 3. Do not run the .exe directly from inside the .zip preview window.
