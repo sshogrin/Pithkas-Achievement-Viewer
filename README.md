@@ -1,5 +1,6 @@
 # Pithkas-Achievement-Viewer
 **This is a standalone viewer for Pithka's Achievement Tracker addon for ESO**.
+
 Your SavedVariables file location should be in the standard location for ESO addon SavedVariables, which will be in either:
 "OneDrive/Documents\Elder Scrolls Online\live\SavedVariables\" 
 or 
