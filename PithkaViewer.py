@@ -2,6 +2,11 @@ import os
 import sys
 import functools
 
+try:
+  from achievements_static import STATIC_ACHIEVEMENTS
+except ImportError:
+  STATIC_ACHIEVEMENTS = {}
+
 # Must run BEFORE importing webview so pythonnet finds the DLL and unblocks all bundled DLLs
 if getattr(sys, "frozen", False):
   base_dir = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
@@ -102,7 +107,6 @@ for name, lst in [
         QR_LOOKUP[ach_id] = (name, idx)
 
 WORLD_MAP = {
-    "Default": 1,
     "NA Megaserver": 1,
     "EU Megaserver": 2,
     "XB1live": 3,
@@ -433,8 +437,25 @@ class ViewerAPI:
         self.save_config()
 
     def get_dashboard_data(self, server=None, account=None, tab=None):
-      pithka_vars = self.get_cached_lua(self.pithka_lua, "PithkaSavedVariables")
-      sync_vars = self.get_cached_lua(self.sync_lua, "PithkaViewerSyncVars")
+      def resolve_sv_path(base_path, target_server):
+        if not base_path:
+          return base_path
+        p = str(base_path)
+        if target_server == "EU Megaserver":
+          eu_p = p.replace("\\live\\", "\\liveeu\\").replace("/live/", "/liveeu/")
+          return eu_p if os.path.exists(eu_p) else p
+        return p.replace("\\liveeu\\", "\\live\\").replace("/liveeu/", "/live/")
+
+
+      server = server or self.config.get("last_server")
+      if server in (None, "Default", "globalDetails"):
+        server = "NA Megaserver"
+
+      pithka_path = resolve_sv_path(self.pithka_lua, server)
+      sync_path = resolve_sv_path(self.sync_lua, server)
+
+      pithka_vars = self.get_cached_lua(pithka_path, "PithkaSavedVariables")
+      sync_vars = self.get_cached_lua(sync_path, "PithkaViewerSyncVars")
       ach_db_raw = self.get_cached_lua(self.ach_db_lua, "PITHKA.data.achievements")
 
       if isinstance(ach_db_raw, list):
@@ -453,17 +474,21 @@ class ViewerAPI:
         server_set.update(
             k
             for k in sync_vars.keys()
-            if isinstance(sync_vars[k], dict) and k != "Default"
+            if isinstance(k, str)
+            and isinstance(sync_vars[k], dict)
+            and k not in ("Default", "globalDetails")
         )
       servers = sorted(server_set)
 
-      server = server or self.config.get("last_server")
-      if server == "Default":
-        server = "NA Megaserver"
       if server not in servers:
         server = "NA Megaserver"
 
-      pithka_server_key = "Default" if server == "NA Megaserver" else server
+      pithka_server_key = "Default"
+      if isinstance(pithka_vars, dict):
+        if isinstance(pithka_vars.get(server), dict):
+          pithka_server_key = server
+        elif isinstance(pithka_vars.get("Default"), dict):
+          pithka_server_key = "Default"
 
       # Resolve sync server block (checks exact server name first, falls back to "Default" for NA)
       sync_server_block = {}
@@ -480,11 +505,13 @@ class ViewerAPI:
           pithka_vars.get(pithka_server_key), dict
       ):
         account_set.update(
-            k for k in pithka_vars[pithka_server_key].keys() if k.startswith("@")
+            k for k in pithka_vars[pithka_server_key].keys()
+            if isinstance(k, str) and k.startswith("@")
         )
       if isinstance(sync_server_block, dict):
         account_set.update(
-            k for k in sync_server_block.keys() if k.startswith("@")
+            k for k in sync_server_block.keys()
+            if isinstance(k, str) and k.startswith("@")
         )
       accounts = sorted(account_set)
 
@@ -506,9 +533,10 @@ class ViewerAPI:
       )
 
       # Resolve sync data strictly for the selected account on the selected server
+      # Check "NA Megaserver" BEFORE "Default" so fresh NA data is never shadowed by old "Default" data
       sync_acc = {}
       if isinstance(sync_vars, dict):
-        candidate_servers = ["Default", "NA Megaserver"] if server == "NA Megaserver" else [server]
+        candidate_servers = ["NA Megaserver", "Default"] if server == "NA Megaserver" else [server]
         for srv_key in candidate_servers:
           srv_block = sync_vars.get(srv_key)
           if isinstance(srv_block, dict) and isinstance(srv_block.get(account), dict):
@@ -529,9 +557,12 @@ class ViewerAPI:
       acc_progress = (
           sync_acc.get("progress", {}) if isinstance(sync_acc, dict) else {}
       )
-      global_details = (
+      sv_details = (
           sync_vars.get("globalDetails", {}) if isinstance(sync_vars, dict) else {}
       )
+      global_details = {**STATIC_ACHIEVEMENTS, **sv_details}
+
+
 
       details_map = {}
       if isinstance(global_details, dict):
@@ -582,9 +613,10 @@ class ViewerAPI:
               "criteria": crit_list,
           }
 
-      has_sync = os.path.exists(self.sync_lua) and (
+        has_sync = bool(sync_path) and os.path.exists(sync_path) and (
           len(completed_set) > 0 or (isinstance(sync_acc, dict) and bool(sync_acc))
       )
+
 
       # Compute top score per dungeon/trial abbreviation
       top_scores = {}

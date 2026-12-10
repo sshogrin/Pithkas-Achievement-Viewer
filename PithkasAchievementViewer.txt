@@ -6,7 +6,7 @@
 
 ## Title: Pithka's Achievement Viewer
 ## APIVersion: 101051 101052
-## Version: 1.1.0
+## Version: 1.1.1
 ## Author: |c2046e5sshogrin|r
 ## DependsOn: PithkaAchievementTracker PithkaViewerSync>=10002
 ## OptionalDependsOn:
