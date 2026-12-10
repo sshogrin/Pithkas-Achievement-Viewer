@@ -6,8 +6,8 @@
 
 ## Title: Pithka's Achievement Viewer
 ## APIVersion: 101051 101052
-## Version: 1.0.0
+## Version: 1.1.0
 ## Author: |c2046e5sshogrin|r
-## DependsOn: PithkasAchievementTracker
+## DependsOn: PithkaAchievementTracker PithkaViewerSync>=10002
 ## OptionalDependsOn:
 ## Description: Standalone Windows desktop viewer for Pithka's Achievement Tracker. Run PithkasAchievementViewer.exe inside this folder.

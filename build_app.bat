@@ -1,6 +1,7 @@
 @echo off
 cd /d "%~dp0"
 
+set "PYTHON_EXE=C:\Users\sshog\AppData\Local\Python\pythoncore-3.15-64\python.exe"
 set "APP_NAME=PithkasAchievementViewer"
 set "SCRIPT_NAME=PithkaViewer.py"
 
@@ -20,7 +21,7 @@ if exist "version_info.txt" (
 )
 
 echo Building %APP_NAME% (--onedir)...
-python -m PyInstaller --noconfirm --onedir --windowed ^
+"%PYTHON_EXE%" -m PyInstaller --noconfirm --onedir --windowed ^
     --collect-all pythonnet ^
     --collect-all clr_loader ^
     --collect-all webview ^
@@ -48,7 +49,7 @@ if exist "%APP_NAME%.txt" (
 
 echo.
 echo Creating %APP_NAME%.zip...
-python -c "import shutil; shutil.make_archive('%APP_NAME%', 'zip', root_dir='.', base_dir='%APP_NAME%')"
+"%PYTHON_EXE%" -c "import shutil; shutil.make_archive('%APP_NAME%', 'zip', root_dir='.', base_dir='%APP_NAME%')"
 
 echo.
 echo Cleaning up temporary PyInstaller files and __pycache__...
@@ -63,4 +64,3 @@ echo  - Folder: %APP_NAME%\
 echo  - Zip:    %APP_NAME%.zip
 echo ============================================
 pause
-

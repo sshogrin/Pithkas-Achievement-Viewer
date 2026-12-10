@@ -1,5 +1,6 @@
 import os
 import sys
+import functools
 
 # Must run BEFORE importing webview so pythonnet finds the DLL and unblocks all bundled DLLs
 if getattr(sys, "frozen", False):
@@ -32,11 +33,7 @@ import json
 import re
 import threading
 import time
-import tkinter as tk
-from tkinter import filedialog
-import qrcode
 import webview
-from PIL import Image, ImageDraw, ImageFont
 
 
 APP_NAME = "Pithka's Achievement Viewer"
@@ -289,8 +286,9 @@ def build_pithka_qr_string(screen_name, account, server, rows, completed_set, gf
     cs = pithka_checksum(raw)
     return f"{raw},{cs}"
 
-
+@functools.lru_cache(maxsize=32)
 def qr_to_base64_png(qr_text: str) -> str:
+    import qrcode
     # LibQRCode uses error correction level 2 (ERROR_CORRECT_M)
     qr = qrcode.QRCode(
         version=None,
@@ -365,6 +363,8 @@ def find_saved_variables_dir():
         return path
 
   # 3. Fallback folder picker dialog
+  import tkinter as tk
+  from tkinter import filedialog
   root = tk.Tk()
   root.withdraw()
   root.attributes("-topmost", True)
@@ -389,6 +389,21 @@ class ViewerAPI:
         self.ach_db_lua = os.path.join(os.path.dirname(sv_dir), "AddOns", "PithkaAchievementTracker", "data", "achievements.lua")
         self.config = self.load_config()
         self._window = None
+        self._lua_cache = {}
+        self._cache_lock = threading.Lock()
+
+    def get_cached_lua(self, filepath, var_name):
+        if not os.path.exists(filepath):
+            return {}
+        mtime = os.path.getmtime(filepath)
+        cache_key = (filepath, var_name)
+        with self._cache_lock:
+            cached = self._lua_cache.get(cache_key)
+            if cached and cached[0] == mtime:
+                return cached[1]
+            parsed = parse_lua_assignment(filepath, var_name)
+            self._lua_cache[cache_key] = (mtime, parsed)
+            return parsed
 
     def load_config(self):
         if os.path.exists(self.config_path):
@@ -418,9 +433,9 @@ class ViewerAPI:
         self.save_config()
 
     def get_dashboard_data(self, server=None, account=None, tab=None):
-      pithka_vars = parse_lua_assignment(self.pithka_lua, "PithkaSavedVariables")
-      sync_vars = parse_lua_assignment(self.sync_lua, "PithkaViewerSyncVars")
-      ach_db_raw = parse_lua_assignment(self.ach_db_lua, "PITHKA.data.achievements")
+      pithka_vars = self.get_cached_lua(self.pithka_lua, "PithkaSavedVariables")
+      sync_vars = self.get_cached_lua(self.sync_lua, "PithkaViewerSyncVars")
+      ach_db_raw = self.get_cached_lua(self.ach_db_lua, "PITHKA.data.achievements")
 
       if isinstance(ach_db_raw, list):
         rows = [r for r in ach_db_raw if isinstance(r, dict)]
@@ -490,11 +505,18 @@ class ViewerAPI:
           else 0
       )
 
-      sync_acc = (
-          sync_server_block.get(account, {}).get("$AccountWide", {})
-          if isinstance(sync_server_block, dict)
-          else {}
-      )
+      # Resolve sync data strictly for the selected account on the selected server
+      sync_acc = {}
+      if isinstance(sync_vars, dict):
+        candidate_servers = ["Default", "NA Megaserver"] if server == "NA Megaserver" else [server]
+        for srv_key in candidate_servers:
+          srv_block = sync_vars.get(srv_key)
+          if isinstance(srv_block, dict) and isinstance(srv_block.get(account), dict):
+            aw = srv_block[account].get("$AccountWide")
+            if isinstance(aw, dict) and (isinstance(aw.get("progress"), dict) or isinstance(aw.get("completed"), dict)):
+              sync_acc = aw
+              break
+
       completed_dict = (
           sync_acc.get("completed", {}) if isinstance(sync_acc, dict) else {}
       )
@@ -503,6 +525,63 @@ class ViewerAPI:
           if isinstance(completed_dict, dict)
           else set()
       )
+
+      acc_progress = (
+          sync_acc.get("progress", {}) if isinstance(sync_acc, dict) else {}
+      )
+      global_details = (
+          sync_vars.get("globalDetails", {}) if isinstance(sync_vars, dict) else {}
+      )
+
+      details_map = {}
+      if isinstance(global_details, dict):
+        for k, v in global_details.items():
+          if not isinstance(v, dict):
+            continue
+          ach_id = int(k)
+          is_ach_done = ach_id in completed_set
+          ach_prog = acc_progress.get(ach_id) or acc_progress.get(str(ach_id)) or {}
+
+          crit_raw = v.get("criteria", [])
+          if isinstance(crit_raw, dict):
+            crit_items = [
+                crit_raw[ck]
+                for ck in sorted(crit_raw.keys(), key=lambda x: int(x))
+                if isinstance(crit_raw[ck], dict)
+            ]
+          elif isinstance(crit_raw, list):
+            crit_items = crit_raw
+          else:
+            crit_items = []
+
+          crit_list = []
+          for idx, item in enumerate(crit_items, start=1):
+            c_idx = item.get("index", idx)
+            if is_ach_done:
+              comp, req = 1, 1
+            elif isinstance(ach_prog, dict) and c_idx in ach_prog:
+              pair = ach_prog[c_idx]
+              if isinstance(pair, dict):
+                comp, req = pair.get(1, 0), pair.get(2, 1)
+              elif isinstance(pair, list) and len(pair) >= 2:
+                comp, req = pair[0], pair[1]
+              else:
+                comp, req = 0, 1
+            else:
+              comp, req = 0, 1
+
+            crit_list.append({
+                "description": item.get("description", ""),
+                "completed": comp,
+                "required": req,
+            })
+
+          details_map[str(k)] = {
+              "name": v.get("name", ""),
+              "description": v.get("description", ""),
+              "criteria": crit_list,
+          }
+
       has_sync = os.path.exists(self.sync_lua) and (
           len(completed_set) > 0 or (isinstance(sync_acc, dict) and bool(sync_acc))
       )
@@ -531,6 +610,7 @@ class ViewerAPI:
           "selectedTab": tab,
           "rows": rows,
           "completedIds": list(completed_set),
+          "details": details_map,
           "topScores": top_scores,
           "qrBase64": qr_b64,
           "qrString": qr_str,
@@ -538,6 +618,8 @@ class ViewerAPI:
       }
       
     def export_current_png(self):
+        import tkinter as tk
+        from tkinter import filedialog
         from PIL import Image, ImageDraw, ImageFont
 
         data = self.get_dashboard_data(
@@ -756,6 +838,9 @@ class ViewerAPI:
         return True
 
     def save_png_export(self, data_url: str, default_filename: str):
+        import tkinter as tk
+        from tkinter import filedialog
+        from PIL import Image, ImageDraw, ImageFont
         root = tk.Tk()
         root.withdraw()
         root.attributes("-topmost", True)
@@ -780,7 +865,7 @@ HTML_UI = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <title>Pithka's Achievement Tracker</title>
-<script src="https://cloudflare.com"></script>
+  
 <style>
   * { box-sizing: border-box; user-select: none; }
   body {
@@ -955,6 +1040,54 @@ HTML_UI = r"""<!DOCTYPE html>
     font-size: 11px;
     color: #5e5646;
   }
+/* Achievement Criteria Mouseover Tooltip */
+  .ach-cell { cursor: help; }
+  .ach-cell:hover { text-decoration: underline dotted rgba(230, 198, 119, 0.7); }
+
+  #achTooltip {
+    position: fixed;
+    display: none;
+    z-index: 9999;
+    max-width: 340px;
+    background: rgba(14, 14, 18, 0.98);
+    border: 1px solid #c5a059;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.9);
+    padding: 10px 12px;
+    border-radius: 4px;
+    pointer-events: none;
+    color: #e2ddd0;
+    font-size: 12.5px;
+    line-height: 1.4;
+  }
+  #achTooltip .tt-title {
+    color: #f5d78e;
+    font-weight: 700;
+    font-size: 13.5px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid #3c3221;
+    padding-bottom: 4px;
+  }
+  #achTooltip .tt-status {
+    font-size: 11px;
+    font-weight: 600;
+    margin-bottom: 6px;
+  }
+  #achTooltip .tt-status.done { color: #5cd65c; }
+  #achTooltip .tt-status.miss { color: #e09f3e; }
+  #achTooltip .tt-desc {
+    color: #cfc8b8;
+    margin-bottom: 6px;
+  }
+  #achTooltip .tt-criteria {
+    list-style: none;
+    margin: 6px 0 0 0;
+    padding: 6px 0 0 0;
+    border-top: 1px solid #2d261a;
+    font-size: 12px;
+  }
+  #achTooltip .tt-criteria li { margin-bottom: 3px; }
+  #achTooltip .crit-done { color: #7ac77a; }
+  #achTooltip .crit-miss { color: #9e9686; }
 </style>
 </head>
 <body>
@@ -999,7 +1132,7 @@ HTML_UI = r"""<!DOCTYPE html>
     </div>
   </div>
 </div>
-
+<div id="achTooltip"></div>
 <script>
 let currentState = null;
 
@@ -1043,12 +1176,11 @@ function renderTable(data) {
   const tab = data.selectedTab;
   const rows = data.rows;
 
-  const checkCell = (id, label, isTri = false) => {
-    if (!id) return `<td class="cell-na">—</td>`;
-    if (done.has(id)) {
-      return `<td class="${isTri ? 'cell-tri' : 'cell-done'}">✔ ${label || 'Clear'}</td>`;
-    }
-    return `<td class="cell-miss">✘ ${label || '—'}</td>`;
+  const checkCell = (id, label, isTri = false, extraStyle = '') => {
+    if (!id) return `<td class="cell-na" style="${extraStyle}">—</td>`;
+    const cls = done.has(id) ? (isTri ? 'cell-tri' : 'cell-done') : 'cell-miss';
+    const text = done.has(id) ? `✔ ${label || 'Clear'}` : `✘ ${label || '—'}`;
+    return `<td class="${cls} ach-cell" data-ach-id="${id}" style="${extraStyle}">${text}</td>`;
   };
 
   let html = '<table><thead><tr>';
@@ -1157,12 +1289,8 @@ function renderTable(data) {
         out += `<tr>
           <td class="abbv" style="width:44px;">${r.ABBV}</td>
           <td class="name" style="width:auto; padding-right:10px;">${r.NAME}</td>
-          <td style="width:58px; padding-right:4px;" class="${r.VET && done.has(r.VET) ? 'cell-done' : (r.VET ? 'cell-miss' : 'cell-na')}">
-            ${r.VET ? (done.has(r.VET) ? '✔ Vet' : '✘ Vet') : '—'}
-          </td>
-          <td style="width:58px; padding-left:4px;" class="${r.HM && done.has(r.HM) ? 'cell-done' : (r.HM ? 'cell-miss' : 'cell-na')}">
-            ${r.HM ? (done.has(r.HM) ? '✔ HM' : '✘ HM') : '—'}
-          </td>
+          ${checkCell(r.VET, 'Vet', false, 'width:58px; padding-right:4px;')}
+          ${checkCell(r.HM, 'HM', false, 'width:58px; padding-left:4px;')}
         </tr>`;
       });
       out += '</tbody></table>';
@@ -1201,6 +1329,80 @@ async function exportPNG() {
     alert('Export failed: ' + err);
   }
 }
+const tooltipEl = document.getElementById('achTooltip');
+
+function cleanEsoText(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/\|c[0-9a-fA-F]{6}/g, '')
+    .replace(/\|r/g, '')
+    .replace(/\^[a-zA-Z]+/g, '');
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+document.addEventListener('mouseover', (e) => {
+  const cell = e.target.closest('.ach-cell');
+  if (!cell || !currentState) return;
+
+  const achId = cell.dataset.achId;
+  const info = currentState.details ? currentState.details[achId] : null;
+  const isDone = currentState.completedIds.includes(Number(achId));
+
+  if (!info) {
+    tooltipEl.innerHTML = `
+      <div class="tt-title">Achievement #${escapeHtml(achId)}</div>
+      <div class="tt-desc">Log into ESO once with PithkaViewerSync enabled to load criteria details.</div>
+    `;
+  } else {
+    let criteriaHtml = '';
+    if (Array.isArray(info.criteria) && info.criteria.length > 0) {
+      const items = info.criteria.map(c => {
+        const cDone = c.completed >= c.required && c.required > 0;
+        const progress = c.required > 1 ? ` (${c.completed}/${c.required})` : '';
+        return `<li class="${cDone ? 'crit-done' : 'crit-miss'}">${cDone ? '✔' : '○'} ${escapeHtml(cleanEsoText(c.description))}${progress}</li>`;
+      }).join('');
+      criteriaHtml = `<ul class="tt-criteria">${items}</ul>`;
+    }
+
+    tooltipEl.innerHTML = `
+      <div class="tt-title">${escapeHtml(cleanEsoText(info.name))}</div>
+      <div class="tt-status ${isDone ? 'done' : 'miss'}">${isDone ? '✔ Completed' : '✘ Incomplete'}</div>
+      <div class="tt-desc">${escapeHtml(cleanEsoText(info.description))}</div>
+      ${criteriaHtml}
+    `;
+  }
+
+  tooltipEl.style.display = 'block';
+});
+
+document.addEventListener('mousemove', (e) => {
+  if (tooltipEl.style.display !== 'block') return;
+  const pad = 14;
+  const rect = tooltipEl.getBoundingClientRect();
+  let left = e.clientX + pad;
+  let top = e.clientY + pad;
+
+  if (left + rect.width > window.innerWidth - 8) {
+    left = e.clientX - rect.width - pad;
+  }
+  if (top + rect.height > window.innerHeight - 8) {
+    top = e.clientY - rect.height - pad;
+  }
+  tooltipEl.style.left = Math.max(8, left) + 'px';
+  tooltipEl.style.top = Math.max(8, top) + 'px';
+});
+
+document.addEventListener('mouseout', (e) => {
+  if (e.target.closest('.ach-cell')) {
+    tooltipEl.style.display = 'none';
+  }
+});
 
 window.addEventListener('pywebviewready', async () => {
   const data = await pywebview.api.get_dashboard_data(null, null, null);
@@ -1231,7 +1433,7 @@ def start_file_watcher(api: ViewerAPI):
                 time.sleep(0.25)  # wait for ESO to finish flushing file
                 try:
                     data = api.get_dashboard_data()
-                    api.window.evaluate_js(f"render({json.dumps(data)})")
+                    api._window.evaluate_js(f"render({json.dumps(data)})")
                 except Exception:
                     pass
 
@@ -1245,6 +1447,8 @@ def main():
     return
 
   api = ViewerAPI(sv_dir)
+  threading.Thread(target=api.get_dashboard_data, daemon=True).start()
+
   win_cfg = api.config.get("window", {})
   x = win_cfg.get("x", 160)
   y = win_cfg.get("y", 100)
