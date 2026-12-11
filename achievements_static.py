@@ -211,7 +211,7 @@ STATIC_ACHIEVEMENTS = {340: {'criteria': {1: {'description': 'Vila Theran Assaul
  1505: {'criteria': {1: {'description': 'Defeat Zatzu the Spine-Breaker', 'index': 1},
                      2: {'description': 'Defeat the Mighty Chudan', 'index': 2},
                      3: {'description': 'Defeat Xal-Nur the Slaver', 'index': 3},
-                     4: {'description': 'Defeat Tree-Minder Ka-Nesh', 'index': 4}},
+                     4: {'description': 'Defeat Tree-Minder Na-Kesh', 'index': 4}},
         'description': 'Defeat Zatzu the Spine-Breaker, the Mighty Chudan, Xal-Nur the Slaver, and Tree-Minder Na-Kesh '
                        'in Veteran Ruins of Mazzatun.',
         'name': 'Ruins of Mazzatun Conqueror'},
