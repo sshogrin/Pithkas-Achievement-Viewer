@@ -1,6 +1,8 @@
 import os
 import sys
+import winreg
 import functools
+import traceback
 
 try:
   from achievements_static import STATIC_ACHIEVEMENTS
@@ -446,7 +448,6 @@ class ViewerAPI:
           return eu_p if os.path.exists(eu_p) else p
         return p.replace("\\liveeu\\", "\\live\\").replace("/liveeu/", "/live/")
 
-
       server = server or self.config.get("last_server")
       if server in (None, "Default", "globalDetails"):
         server = "NA Megaserver"
@@ -490,7 +491,6 @@ class ViewerAPI:
         elif isinstance(pithka_vars.get("Default"), dict):
           pithka_server_key = "Default"
 
-      # Resolve sync server block (checks exact server name first, falls back to "Default" for NA)
       sync_server_block = {}
       if isinstance(sync_vars, dict):
         if isinstance(sync_vars.get(server), dict):
@@ -532,8 +532,6 @@ class ViewerAPI:
           else 0
       )
 
-      # Resolve sync data strictly for the selected account on the selected server
-      # Check "NA Megaserver" BEFORE "Default" so fresh NA data is never shadowed by old "Default" data
       sync_acc = {}
       if isinstance(sync_vars, dict):
         candidate_servers = ["NA Megaserver", "Default"] if server == "NA Megaserver" else [server]
@@ -561,8 +559,6 @@ class ViewerAPI:
           sync_vars.get("globalDetails", {}) if isinstance(sync_vars, dict) else {}
       )
       global_details = {**STATIC_ACHIEVEMENTS, **sv_details}
-
-
 
       details_map = {}
       if isinstance(global_details, dict):
@@ -613,12 +609,10 @@ class ViewerAPI:
               "criteria": crit_list,
           }
 
-        has_sync = bool(sync_path) and os.path.exists(sync_path) and (
+      has_sync = bool(sync_path) and os.path.exists(sync_path) and (
           len(completed_set) > 0 or (isinstance(sync_acc, dict) and bool(sync_acc))
       )
 
-
-      # Compute top score per dungeon/trial abbreviation
       top_scores = {}
       if isinstance(scores_map, dict):
         for abbv, char_scores in scores_map.items():
